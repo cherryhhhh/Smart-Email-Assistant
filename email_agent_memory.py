@@ -41,6 +41,24 @@ def main() -> None:
             if step["kind"] == "tool_call":
                 print("  🔧 %s(%s)" % (step["name"], step["args"]))
         print("[统计]", result["stats"])
+        for action in agent.actions.pending():
+            mail = action["email"]
+            target = "已读" if action["read"] else "未读"
+            print("\n待确认：将邮件 %s 标记为%s" % (mail["id"], target))
+            print("邮箱：", agent.mail_config["user"] if agent.mail_config else "本地邮箱")
+            print("文件夹：", agent.mail_config["mailbox"] if agent.mail_config else "本地邮件")
+            print("发件人：%s\n主题：%s\n时间：%s\n正文预览：%s" %
+                  (mail["sender"], mail["subject"], mail["timestamp"], mail.get("body", "")))
+            try:
+                confirmed = input("输入“确认”执行，其他输入取消：").strip() == "确认"
+            except (EOFError, KeyboardInterrupt):
+                confirmed = False
+            if confirmed:
+                print(agent.actions.confirm(action["token"])["message"])
+            else:
+                agent.actions.cancel(action["token"])
+                print("已取消，未修改。")
+    agent.close()
 
 
 if __name__ == "__main__":
