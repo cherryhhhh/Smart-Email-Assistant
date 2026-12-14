@@ -1,7 +1,7 @@
-"""真实邮箱的只读工具（IMAP）。
+"""真实邮箱查询与人工确认后的状态修改（IMAP）。
 
 设计原则：
-  1. 只读：select(readonly=True) + BODY.PEEK[]，看邮件不会标成已读，绝不调用 store()。
+  1. 查询使用 readonly=True + BODY.PEEK[]；仅人工确认后修改 Seen 标志。
   2. 接口与 email_tools.py 一致（返回 JSON 字符串），agent 代码可无缝切换。
   3. 兼容 Python 3.9（用 typing 模块，不用 X | None / dict[...]）。
 
@@ -14,6 +14,7 @@
 """
 
 import email
+import hashlib
 import html
 import imaplib
 import json
@@ -83,9 +84,10 @@ def is_configured(config: Optional[Dict[str, Any]] = None) -> bool:
 class _Conn:
     """上下文管理器：连接 → 只读选中邮箱 → 用完关闭。"""
 
-    def __init__(self, config: Optional[Dict[str, Any]] = None):
+    def __init__(self, config: Optional[Dict[str, Any]] = None, readonly: bool = True):
         self.mail: Optional[imaplib.IMAP4_SSL] = None
         self.config = config
+        self.readonly = readonly
 
     def __enter__(self) -> imaplib.IMAP4_SSL:
         cfg = _config(self.config)
@@ -99,9 +101,9 @@ class _Conn:
             if typ != "OK":
                 raise RuntimeError("IMAP 登录失败，请检查邮箱账号和授权码。")
             # readonly=True 是只读的第一道保险
-            typ, _ = self.mail.select(cfg["mailbox"], readonly=True)
+            typ, _ = self.mail.select(cfg["mailbox"], readonly=self.readonly)
             if typ != "OK":
-                raise RuntimeError("无法以只读方式打开邮箱文件夹：%s" % cfg["mailbox"])
+                raise RuntimeError("无法以请求的权限打开邮箱文件夹。")
             return self.mail
         except Exception:
             try:
@@ -112,10 +114,12 @@ class _Conn:
 
     def __exit__(self, exc_type, exc_val, exc_tb) -> None:
         if self.mail:
-            try:
-                self.mail.close()
-            except Exception:
-                pass
+            # 可写邮箱不能使用 CLOSE：它会永久清除其他客户端标记 Deleted 的邮件。
+            if self.readonly:
+                try:
+                    self.mail.close()
+                except Exception:
+                    pass
             try:
                 self.mail.logout()
             except Exception:
@@ -300,6 +304,60 @@ def get_email(email_id: int, config: Optional[Dict[str, Any]] = None):
     """
     with _Conn(config) as mail:
         return json.dumps(_fetch(mail, str(email_id)), ensure_ascii=False, indent=2)
+
+
+def _status_snapshot(mail, email_id: int, validity=None) -> Dict[str, Any]:
+    """在同一连接读取身份与状态，用于确认前预览及确认后校验。"""
+    if type(email_id) is not int or email_id <= 0:
+        raise ValueError("邮件编号必须是正整数。")
+    if validity is None:
+        _, validity = mail.response("UIDVALIDITY")
+    if not validity or not validity[0]:
+        raise RuntimeError("邮箱未提供 UIDVALIDITY，无法安全修改状态。")
+    typ, data = mail.uid("fetch", str(email_id), "(UID FLAGS BODY.PEEK[])")
+    if typ != "OK" or not data:
+        raise RuntimeError("无法读取目标邮件。")
+    payload = next((item for item in data if isinstance(item, tuple)), None)
+    if payload is None:
+        raise RuntimeError("目标邮件已不存在。")
+    raw = payload[1]
+    metadata = b" ".join(item[0] if isinstance(item, tuple) else item
+                         for item in data if isinstance(item, (tuple, bytes)))
+    flags = imaplib.ParseFlags(metadata)
+    msg = BytesParser().parsebytes(raw)
+    return {
+        "id": email_id, "sender": _decode(msg.get("From", "")),
+        "subject": _decode(msg.get("Subject", "")), "timestamp": msg.get("Date", ""),
+        "body": _body(msg)[:500], "read": b"\\Seen" in flags,
+        "uidvalidity": validity,
+        "identity": str(validity[0]) + ":" + hashlib.sha256(raw).hexdigest(),
+    }
+
+
+def preview_read_state(email_id: int, config: Dict[str, Any]) -> Dict[str, Any]:
+    with _Conn(config) as mail:
+        return _status_snapshot(mail, email_id)
+
+
+def apply_read_state(snapshot: Dict[str, Any], read: bool,
+                     config: Dict[str, Any]) -> Dict[str, Any]:
+    """只供确认控制器调用，绝不注册为模型工具。只增减 Seen，不替换其他标志。"""
+    with _Conn(config, readonly=False) as mail:
+        current = _status_snapshot(mail, snapshot["id"])
+        if (current["identity"], current["read"]) != (snapshot["identity"], snapshot["read"]):
+            return {"status": "stale", "message": "邮件身份或状态已变化，请重新申请并确认。"}
+        try:
+            typ, _ = mail.uid("store", str(snapshot["id"]),
+                              "+FLAGS.SILENT" if read else "-FLAGS.SILENT", "(\\Seen)")
+            if typ != "OK":
+                return {"status": "failed", "message": "服务器拒绝修改，可能没有写入权限。"}
+            after = _status_snapshot(mail, snapshot["id"], current["uidvalidity"])
+            if after["identity"] != snapshot["identity"] or after["read"] != read:
+                raise RuntimeError("状态回读不一致")
+        except Exception:
+            # STORE 发出后断线不能推断失败，也不能自动重试。
+            return {"status": "unknown", "message": "修改结果暂无法核实，请重新查询邮件状态；未自动重试。"}
+        return {"status": "success", "message": "已标记为%s。" % ("已读" if read else "未读")}
 
 
 def search_unread_from_sender(sender: str, config: Optional[Dict[str, Any]] = None):
