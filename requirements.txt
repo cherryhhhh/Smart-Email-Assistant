@@ -1,6 +1,11 @@
-aisuite>=0.2.0
-openai>=1.40.0,<2.0.0
-python-dotenv>=1.0.0
-httpx>=0.27.0
-streamlit>=1.30.0
-requests>=2.31.0
+# Python >=3.11; direct dependencies verified with Python 3.13.9.
+# This pins direct dependencies, not the complete transitive dependency tree.
+aisuite==0.2.0
+openai==1.109.1
+python-dotenv==1.2.4
+httpx==0.29.0
+streamlit==1.68.0
+# requests is managed by Streamlit; project code does not import it directly.
+# unittest, sqlite3, imaplib and email are Python standard-library modules.
+# MemoryManager and verify_memory.py need no extra packages; SQLite must support FTS5.
+# Optional notebook HTML output uses IPython; it is not required by the app or CLI.
