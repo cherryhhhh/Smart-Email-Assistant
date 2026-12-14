@@ -8,7 +8,7 @@ from unittest.mock import patch
 from types import SimpleNamespace
 
 import agent_core
-from memory_manager_v2 import MemorySystem
+from memory_manager import MemoryManager
 
 
 class AgentTraceTests(unittest.TestCase):
@@ -17,7 +17,7 @@ class AgentTraceTests(unittest.TestCase):
         os.close(fd)
         self.agent = agent_core.Agent.__new__(agent_core.Agent)
         self.agent.session = "session-a"
-        self.agent.mem = MemorySystem(self.path)
+        self.agent.mem = MemoryManager(self.path)
 
     def tearDown(self):
         self.agent.mem.close()
