@@ -1,4 +1,4 @@
-"""中文展示工具调用链（只读 agent 专用，不改原 lab 的 display_functions）。"""
+"""中文展示工具调用链（只读 agent 专用）。"""
 
 
 def _summary(msg) -> str:
