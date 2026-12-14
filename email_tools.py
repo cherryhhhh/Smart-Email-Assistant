@@ -7,6 +7,7 @@
 """
 
 import json
+import hashlib
 import os
 import sqlite3
 from datetime import datetime
@@ -157,6 +158,42 @@ def search_unread_from_sender(sender: str):
 
 
 # ---------------------------------------------------------------- 写操作
+def _status_snapshot(row):
+    if row is None:
+        raise ValueError("目标邮件不存在。")
+    data = dict(row)
+    read = bool(data.pop("read"))
+    identity = hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+    return {**data, "read": read, "identity": identity, "body": data["body"][:500]}
+
+
+def preview_read_state(email_id: int):
+    if type(email_id) is not int or email_id <= 0:
+        raise ValueError("邮件编号必须是正整数。")
+    init_db()
+    conn = _conn()
+    try:
+        return _status_snapshot(conn.execute("SELECT * FROM emails WHERE id=?", (email_id,)).fetchone())
+    finally:
+        conn.close()
+
+
+def apply_read_state(snapshot, read: bool):
+    conn = _conn()
+    try:
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            current = _status_snapshot(conn.execute(
+                "SELECT * FROM emails WHERE id=?", (snapshot["id"],)
+            ).fetchone())
+            if (current["identity"], current["read"]) != (snapshot["identity"], snapshot["read"]):
+                return {"status": "stale", "message": "邮件身份或状态已变化，请重新申请并确认。"}
+            conn.execute("UPDATE emails SET read=? WHERE id=?", (int(read), snapshot["id"]))
+        return {"status": "success", "message": "已标记为%s。" % ("已读" if read else "未读")}
+    finally:
+        conn.close()
+
+
 def mark_email_as_read(email_id: int):
     """Mark an email as read.
 
