@@ -28,14 +28,14 @@ agent = st.session_state.agent
 # ---------------------------------------------------------------- 侧边栏
 with st.sidebar:
     st.title("📧 邮件智能助手")
-    st.caption("DeepSeek · 只读 · 全记忆架构")
+    st.caption("DeepSeek · 查询邮件 · 人工确认后修改状态")
 
     mode = ("真实邮箱：%s" % agent.mail_config["user"]
             if agent.mail_mode == "imap" else "本地空邮箱")
     st.info("邮箱模式：**%s**" % mode)
 
     with st.expander("连接自己的邮箱", expanded=agent.mail_mode != "imap"):
-        st.caption("仅支持 IMAP 只读访问。授权码只保存在当前页面会话内存中。")
+        st.caption("查看邮件不改变状态；标记已读或未读需逐次确认。授权码仅保存在会话内存中。")
         with st.form("imap_login", clear_on_submit=False):
             email_address = st.text_input(
                 "邮箱地址", placeholder="name@example.com", key="imap_email_input"
@@ -74,7 +74,9 @@ with st.sidebar:
                     st.error("连接失败：%s。请检查 IMAP 地址、端口和授权码。" % type(exc).__name__)
                 else:
                     st.session_state.mail_config = config
-                    agent.mem.close()
+                    agent.close()
+                    st.session_state.session = "web-" + uuid.uuid4().hex
+                    st.session_state.messages = []
                     st.session_state.agent = agent_core.Agent(
                         st.session_state.session, config
                     )
@@ -86,7 +88,8 @@ with st.sidebar:
             "断开当前邮箱", use_container_width=True
         ):
             st.session_state.mail_config = False
-            agent.mem.close()
+            agent.close()
+            st.session_state.session = "web-" + uuid.uuid4().hex
             st.session_state.agent = agent_core.Agent(
                 st.session_state.session, mail_config=False
             )
@@ -97,7 +100,7 @@ with st.sidebar:
     st.subheader("会话")
     st.caption("当前会话：%s" % st.session_state.session[-8:])
     if st.button("开始新会话", use_container_width=True):
-        agent.mem.close()
+        agent.close()
         st.session_state.session = "web-" + uuid.uuid4().hex
         st.session_state.agent = agent_core.Agent(
             st.session_state.session, st.session_state.mail_config
@@ -200,7 +203,7 @@ with st.sidebar:
 
 # ---------------------------------------------------------------- 主区
 st.title("邮件智能助手")
-st.caption("用自然语言查邮件 · 只读不改动 · 记忆跨会话保留")
+st.caption("用自然语言查邮件 · 标记已读/未读前请先确认")
 
 # 检索工具
 with st.expander("🔍 记忆检索（全文 + 向量 + 过滤）"):
@@ -223,6 +226,33 @@ for msg in st.session_state.messages:
         st.write(msg["content"])
 
 # 输入
+pending_actions = agent.actions.pending()
+if pending_actions:
+    st.subheader("待确认的邮件状态修改")
+    st.caption("以下操作尚未执行。请核对邮箱、邮件和目标状态；确认在 10 分钟后失效。")
+for action in pending_actions:
+    with st.container(border=True):
+        mail = action["email"]
+        target = "已读" if action["read"] else "未读"
+        st.write("目标状态：" + target)
+        st.write("邮箱：" + (agent.mail_config["user"] if agent.mail_config else "本地邮箱"))
+        st.write("文件夹：" + (agent.mail_config["mailbox"] if agent.mail_config else "本地邮件"))
+        st.write("编号：%s · 当前状态：%s" % (mail["id"], "已读" if mail["read"] else "未读"))
+        st.text("发件人：%s\n主题：%s\n时间：%s" % (mail["sender"], mail["subject"], mail["timestamp"]))
+        st.text("正文预览：" + mail.get("body", ""))
+        yes, no = st.columns(2)
+        if yes.button("确认标记为" + target, key="confirm_" + action["token"]):
+            with st.spinner("正在核对并修改邮件状态…"):
+                outcome = agent.actions.confirm(action["token"])
+            st.session_state.messages.append({
+                "role": "assistant", "content": "邮件 %s：%s" % (mail["id"], outcome["message"])
+            })
+            st.rerun()
+        if no.button("取消", key="cancel_" + action["token"]):
+            agent.actions.cancel(action["token"])
+            st.session_state.messages.append({"role": "assistant", "content": "已取消，邮件状态未修改。"})
+            st.rerun()
+
 if prompt := st.chat_input("输入你的问题，例如：列出所有未读邮件"):
     st.session_state.messages.append({"role": "user", "content": prompt})
     with st.chat_message("user"):
